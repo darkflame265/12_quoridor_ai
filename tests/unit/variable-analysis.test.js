@@ -38,3 +38,10 @@ test('completed searches publish immediately; unfinished candidates remain priva
 test('deadline without a completed iteration reports an error instead of inventing a move',async t=>{
  const h=harness(t),task=h.begin();h.tick(2000);assert.equal(h.shown.length,0);assert.equal(h.errors.length,1);assert.equal(h.cancelled,1);h.done(h.result(2));await task;
 });
+test('browser search ends before the two-second limit; native keeps the full budget',async()=>{
+ const {VariableAnalysis}=await import('../../src/ai/variable-analysis.js'),{initial}=await import('../../src/game/engine.js');
+ for(const [backend,expected]of [['browser-wasm',1600],[undefined,2000]]){
+  let ms;const analysis=new VariableAnalysis(),engine={native:{info:{backend}},cancel(){},search:async(s,o)=>{ms=o.ms;return {pv:[{type:'move',x:4,y:7}],depth:1};}};
+  await analysis.start(engine,initial(),{onPublish(){}});analysis.cancel();assert.equal(ms,expected);
+ }
+});

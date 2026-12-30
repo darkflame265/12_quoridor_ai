@@ -345,6 +345,11 @@ function variableStatus(){
  if(visible&&v.displayed){const context=$('#analysis .advice-context');if(context)context.textContent=`전체 ${records.length+1}수 · ${names[state.turn]} 차례 · ${v.pinned?'추천 고정 · ':''}${v.active?'추가 분석 중':'분석 완료'}`;}
 }
 function startVariable(selectedPool,source,id){
+ // The first model download is not thinking time: start the 2 s budget after it.
+ if(browserAI&&!selectedPool.native.online){
+  const waiting=()=>id===serial&&source.turn===state.turn&&boardKey(source)===boardKey(state);
+  selectedPool.native.probe().then(ready=>{if(waiting()&&ready)startVariable(selectedPool,source,id);}).catch(error=>{if(!waiting())return;stop();render();showAnalysisError(error);});return;
+ }
  const cores=Math.min(selectedPool.size,Math.max(1,(navigator.hardwareConcurrency||4)-1));
  const analysisId=globalThis.crypto.randomUUID();let published=false;
  activeAnalysis={analysisId,position:boardKey(source),turn:source.turn,engine:$('#play-engine').value};lastAnalysisTrace=null;

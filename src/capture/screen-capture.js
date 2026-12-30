@@ -192,7 +192,13 @@ export function mountScreenCapture({onApply,onDirty,getState,onSync,onWatchChang
    const old=stream;stream=next;old?.getTracks().forEach(t=>t.stop());video.srcObject=next;video.hidden=false;controls();
    next.getVideoTracks()[0].addEventListener('ended',()=>{if(stream===next){disconnect();message('화면 공유가 종료됐습니다. 마지막 프레임은 다시 검토할 수 있습니다.');}});
    await video.play();if(disposed||mine!==token||stream!==next)return;rect=null;freeze();
-   if(automatic){applyDraft(true);autoStatus(`${source===pathClashSource?'PathClash':'Wallz'} 연결 완료 · 자동 감시 시작${draft?.ownersEstimated?' · 기존 벽은 주인별 개수만 일치':''}`);}
+   if(automatic){
+    // The first shared frames can be blank, resizing or mid-animation.
+    for(let tries=0;;tries++){
+     try{applyDraft(true);break;}catch(error){if(tries>=11)throw error;}
+     await new Promise(resolve=>setTimeout(resolve,250));if(disposed||mine!==token||stream!==next)return;rect=null;freeze();
+    }
+    autoStatus(`${source===pathClashSource?'PathClash':'Wallz'} 연결 완료 · 자동 감시 시작${draft?.ownersEstimated?' · 기존 벽은 주인별 개수만 일치':''}`);}
   }catch(error){
    if(next&&stream!==next)next.getTracks().forEach(t=>t.stop());
    if(mine===token){const text=error.name==='NotAllowedError'?'화면 공유가 취소됐거나 허용되지 않았습니다. 다시 연결하거나 이미지를 가져오세요.':error.message;message(text,true);

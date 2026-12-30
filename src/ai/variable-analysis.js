@@ -2,6 +2,8 @@ import {analysisBudget} from './analysis-budget.js';
 import {progressReview} from './progress-review.js';
 export const VARIABLE_MIN_MS=500;
 export const VARIABLE_MAX_MS=2000;
+// The browser worker reports only when it ends, so it must end before the limit.
+const BROWSER_SEARCH_MS=1600;
 // Iterations stay private until a single recommendation is finalized.
 export class VariableAnalysis {
  constructor(){this.generation=0;this.active=false;this.pinned=false;}
@@ -43,7 +45,7 @@ export class VariableAnalysis {
   this.pulse=setInterval(()=>{if(current())onStatus();},250);onStatus();
   if(initialResult?.pv?.length){accept(initialResult);if(settled)return;}
   try{
-   const result=await engine.search(state,{ms:VARIABLE_MAX_MS,cores,wallStreak,defenseReply,onProgress:r=>accept(r)});
+   const result=await engine.search(state,{ms:engine.native?.info?.backend==='browser-wasm'?BROWSER_SEARCH_MS:VARIABLE_MAX_MS,cores,wallStreak,defenseReply,onProgress:r=>accept(r)});
    if(!current())return;engineDone=true;accept(result);consider();
   }catch(error){
    if(!current())return;

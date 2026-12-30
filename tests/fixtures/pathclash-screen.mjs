@@ -9,8 +9,10 @@ export function pathClashFixture({scale=1.1,rotated=false,pawns=[{x:4,y:8},{x:4,
  // The site keeps tile tints in place even when it rotates the board.
  for(let r=0;r<9;r++)for(let c=0;c<9;c++){rect(26+c*64,26+r*64,52,52,r===0?[39,35,75]:r===8?[14,54,69]:[20,30,50]);if(dots.some(d=>d.x===c&&d.y===r))disk(52+c*64,52+r*64,6.5,colors[0],.78);}
  walls.forEach((w,i)=>wall(w,[226,232,240],w.latest?colors[w.seat]:[148,163,184],w.latest?2:1));
- if(preview)wall(preview,colors[turn],[248,250,252],1,.88);
+ if(preview)preview.invalid?wall(preview,[159,53,59],[252,165,165],1,.6):wall(preview,colors[turn],[248,250,252],1,.88);
  pawns.forEach((p,t)=>{const cx=52+p.x*64,cy=52+p.y*64;if(ring&&t===turn)disk(cx,cy,22.25,colors[t],.65,19.75);disk(cx,cy,17.75,[248,250,252]);disk(cx,cy,15.25,colors[t]);disk(cx-4.5,cy-4.5,4,[255,255,255],.35);});
+ // Avatar disc with a white glyph that leaves three equal coloured pieces.
+ if(cards)for(const [t,top]of [[1,95],[0,345]]){disk(730,top,9.5,colors[t]);for(const gx of [725.5,731.5])rect(gx,top-3,1.6,7,[255,255,255]);}
  if(cards)for(const [t,top]of [[1,120],[0,370]])for(let i=0;i<remaining[t];i++)rect(720+i*21,top,19,7,colors[t],.9);
  for(let i=0;i<data.length;i+=4)data.set([246,248,252,255],i);
  for(const {box,hit,c,o}of shapes)for(let py=Math.floor(box[1]*scale+y);py<=Math.ceil(box[3]*scale+y);py++)for(let px=Math.floor(box[0]*scale+x);px<=Math.ceil(box[2]*scale+x);px++){

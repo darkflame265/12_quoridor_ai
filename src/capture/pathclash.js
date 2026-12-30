@@ -69,15 +69,17 @@ function pawnOwner(image,c,u){
 }
 // Remaining walls: the longest regular row of equally wide solid segments in
 // each side's colour, outside the board. Spent segments are nearly invisible.
+// Real segments are 18+ board units wide. Avatar icons split their disc into
+// narrower equal pieces (under 10), which once read as three remaining walls.
 export function readWallStocks(image,rect){
- const {width:w,height:h,data}=image,u=rect.width/GRID,pad=30*u,best=[0,0],previous=[[],[]];
+ const {width:w,height:h,data}=image,u=rect.width/GRID,pad=30*u,narrow=Math.max(6,11*u),best=[0,0],previous=[[],[]];
  const color=(r,g,b)=>b>=150&&g-r>=120&&g>=120?0:b>=150&&b-g>=80&&b-r>=40&&g<=150?1:-1;
  for(let y=0;y<h;y++){
   const runs=[[],[]],inside=y>rect.y-pad&&y<rect.y+rect.height+pad;let owner=-1,start=0;
   for(let x=0;x<=w;x++){
-   if(inside&&x>=rect.x-pad&&x<rect.x+rect.width+pad){if(owner>=0&&x-start>=6)runs[owner].push([start,x]);owner=-1;x=Math.max(x,Math.floor(rect.x+rect.width+pad));start=x+1;continue;}
+   if(inside&&x>=rect.x-pad&&x<rect.x+rect.width+pad){if(owner>=0&&x-start>=narrow)runs[owner].push([start,x]);owner=-1;x=Math.max(x,Math.floor(rect.x+rect.width+pad));start=x+1;continue;}
    const i=(y*w+x)*4,now=x<w?color(data[i],data[i+1],data[i+2]):-1;if(now===owner)continue;
-   if(owner>=0&&x-start>=6)runs[owner].push([start,x]);owner=now;start=x;
+   if(owner>=0&&x-start>=narrow)runs[owner].push([start,x]);owner=now;start=x;
   }
   for(const t of [0,1]){
    const groups=[];
@@ -119,6 +121,16 @@ function readWalls(image,grid,u){
  }
  return raw;
 }
+// An invalid hover preview is a red bar that can cover installed walls. Nothing
+// else on the board is red, so such a frame says nothing about missing walls.
+function invalidPreview(image,grid){
+ const red=(px,py)=>at(image,px,py,(r,g,b)=>r-g>=45&&r-b>=35&&r>=90)===true;
+ for(let y=0;y<8;y++)for(let x=0;x<8;x++){
+  const c=grid.joint(x,y),a=grid.center(x,y),b=grid.center(x+1,y+1);
+  if(red(c.x,c.y)&&(red(a.x,c.y)&&red(b.x,c.y)||red(c.x,a.y)&&red(c.x,b.y)))return true;
+ }
+ return false;
+}
 // The most recent wall has a 2-unit outline in its owner's colour.
 function outlineOwner(image,grid,u,w){
  const c=grid.joint(w.x,w.y),votes=[0,0],h=w.o==='h';
@@ -142,8 +154,10 @@ export function recognizePathClash(image,rect,{gap=GAP,knownWalls=[],turn=null}=
  let owned=assignWallOwners(resolved.walls,{known:knownWalls,...evidence});
  // After an undo or new game, remembered owners may no longer fit the counters.
  if(owned.issue&&knownWalls.length){const fresh=assignWallOwners(resolved.walls,evidence);if(!fresh.issue&&stocks.some(n=>n!==null))owned=fresh;}
- if(owned.issue)notes.push(owned.issue);
- const draft={source:pathClashSource,p,dots:[],walls:owned.walls,candidates,notes,wallIssues:resolved.issues,rawWallCount:raw.length,bottom,stocks,ownersEstimated:owned.estimated,turnOwner:null,turnEvidence:null};
+ const covered=invalidPreview(image,grid);
+ if(covered)notes.push('벽 미리보기가 보드를 가리고 있습니다. 마우스를 옮기면 이어서 읽습니다.');
+ else if(owned.issue)notes.push(owned.issue);
+ const draft={source:pathClashSource,covered,p,dots:[],walls:owned.walls,candidates,notes,wallIssues:resolved.issues,rawWallCount:raw.length,bottom,stocks,ownersEstimated:owned.estimated,turnOwner:null,turnEvidence:null};
  if(rings.length===1){draft.turnOwner=rings[0];draft.turnEvidence='현재 말의 차례 고리';}
  else if(!rings.length&&dots.length&&bottom!==null&&!notes.length&&!resolved.issues.length)try{
   // Hints are violet for both sides, so ownership comes only from legality.

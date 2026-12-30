@@ -127,6 +127,9 @@ export function mountScreenCapture({onApply,onDirty,getState,onSync,onWatchChang
    if(calibration.auto&&(Date.now()-lastGridCheck>=1000||w!==calibration.width||h!==calibration.height)){refreshGrid(pixels,w,h);gridChecked=true;}
    const result=await analyze(pixels);if(mine!==generation)return;const detected=result.detected;
    const before=getState?.();if(!before){pause('배치를 다시 적용하세요.');return;}
+   // A red hover preview hides walls only while the pointer rests there. Keep
+   // the confirmed board and its advice instead of treating walls as removed.
+   if(detected.covered){mismatch=null;stable.reset();frameCount=0;autoStatus('벽 미리보기가 보드를 가리고 있습니다. 마우스를 옮기면 이어서 읽습니다.');return;}
    const target=observedSnapshot(detected,calibration.bottom,before.turn);let sourceTurn;
    if(calibration.autoSide||calibration.autoTurn){
     lastContext=result.context;

@@ -39,3 +39,17 @@ test('missing ring falls back only to the exact legal move set',()=>{
 test('exhausted stocks are inferred when all twenty walls are placed',()=>{
  const walls=Array.from({length:20},(_,i)=>({x:i%8,y:i,o:'h'}));const r=assignWallOwners(walls);assert.equal(r.issue,null);assert.equal(r.walls.filter(w=>w.owner===0).length,10);
 });
+test('avatar icons never replace short wall counters',()=>{
+ const spots=Array.from({length:18},(_,i)=>({x:(i%4)*2,y:i>>2,o:'h'}));
+ for(const scale of [.8,1.17,2])for(const [violet,cyan]of [[2,10],[2,7],[1,10],[0,6],[10,2],[7,1],[2,2],[3,2]]){
+  const walls=spots.slice(0,20-violet-cyan).map((w,i)=>({...w,seat:i<10-violet?0:1})),{draft}=read({scale,walls});
+  assert.deepEqual(draft.notes,[],`${violet}/${cyan} at ${scale}: ${draft.stocks}`);
+  assert.deepEqual([0,1].map(t=>10-draft.walls.filter(w=>w.owner===t).length),[cyan,violet]);
+ }
+});
+test('a red preview over an installed wall is reported as covered, not as a removed wall',()=>{
+ const covered=read({walls:layout,preview:{x:1,y:2,o:'h',invalid:true}}).draft;
+ assert.equal(covered.covered,true);assert.match(covered.notes.join(),/미리보기/);
+ assert.equal(read({walls:layout}).draft.covered,false);
+ assert.equal(read({walls:layout,preview:{x:4,y:6,o:'h'}}).draft.covered,false);
+});

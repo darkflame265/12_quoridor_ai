@@ -5,6 +5,7 @@ import {reconcileScreenFrame} from './screen-transition.js';
 import {detectBoards,trackedBoard,gridFingerprint,retainedGridMatches} from './board-detection.js';
 import {createSourceTemplates,readSourceContext} from './source-context.js';
 import {automaticResyncSnapshot} from './screen-resync.js';
+import {pathClashSource,detectPathClash,recognizePathClash,pathClashContext} from './pathclash.js';
 const colors=['#31d4c2','#fa7393'];
 export function mountScreenCapture({onApply,onDirty,getState,onSync,onWatchChange,onUncertain,onRecovered}){
  const panel=document.createElement('section');panel.className='panel';panel.id='screen-panel';panel.hidden=true;
@@ -30,7 +31,7 @@ export function mountScreenCapture({onApply,onDirty,getState,onSync,onWatchChang
  $('screen-gap').parentElement.firstChild.textContent='가로 칸 간격 (%)';
  $('screen-stock-reset').previousElementSibling.textContent='차례는 원본 문구·활성 카드와 수 추적으로 대조합니다. 잔여 벽은 설치된 벽 색으로 추정하므로 원본 숫자와 확인하세요.';
  const footer=document.createElement('div');footer.className='screen-dialog-foot';const footerNote=document.createElement('span');footerNote.textContent='검토 후 적용 · 차례와 잔여 벽은 원본과 대조하세요.';footer.append(footerNote,$('screen-apply'));dialog.append(footer);
- let stream=null,hasFrame=false,rect=null,drag=null,draft=null,manualStock=[false,false],visible=false,token=0,disposed=false,edited=false;
+ let stream=null,hasFrame=false,rect=null,source=null,mismatch=null,rebaseWalls=[],drag=null,draft=null,manualStock=[false,false],visible=false,token=0,disposed=false,edited=false;
  let timer=null,calibration=null,uncertain=false,lastVideoTime=-1,lastFrameAt=0;const stable=new StableScreenBoard(2),live=document.createElement('canvas');
  let automaticGrid=false,lastGridCheck=0,worker=null,busy=false,generation=0;
  function analyze(pixels){return new Promise((resolve,reject)=>{
@@ -40,11 +41,13 @@ export function mountScreenCapture({onApply,onDirty,getState,onSync,onWatchChang
   instance.onmessage=({data})=>{clearTimeout(timeout);data.error?reject(Error(data.error)):resolve(data);};instance.onerror=failed;
   const bottom=calibration.bottom,knownWalls=(getState()?.walls??[]).map(w=>({...w,x:bottom===1?7-w.x:w.x,y:bottom===1?7-w.y:w.y}));
   // One in-flight job; the next tick samples the latest video rather than building a stale queue.
-  instance.postMessage({pixels,rect:calibration.rect,gap:calibration.gap,knownWalls,readContext:calibration.autoSide||calibration.autoTurn,bottom:calibration.autoSide?undefined:bottom});
+  instance.postMessage({pixels,rect:calibration.rect,gap:calibration.gap,knownWalls,source:calibration.source,turn:getState()?.turn??null,readContext:calibration.autoSide||calibration.autoTurn,bottom:calibration.autoSide?undefined:bottom});
  });}
  let lastDraft=null,frameKey=null,frameCount=0;const observedFrames=[],diagnostics=[];
  let templates=null,sourceMeta=null,lastContext=null;
- function context(pixels,area=rect,gap=gaps(),board){templates??=createSourceTemplates(document);return readSourceContext(pixels,area,{gap,templates,board,bottom:$('screen-auto-side').checked?undefined:Number($('screen-bottom').value)});}
+ function context(pixels,area=rect,gap=gaps(),board){if(source===pathClashSource)return pathClashContext(board??recognizeArea(pixels,area,gap),$('screen-auto-side').checked?undefined:Number($('screen-bottom').value));templates??=createSourceTemplates(document);return readSourceContext(pixels,area,{gap,templates,board,bottom:$('screen-auto-side').checked?undefined:Number($('screen-bottom').value)});}
+ function recognizeArea(pixels,area,gap){return source===pathClashSource?recognizePathClash(pixels,area,{gap,knownWalls:rebaseWalls}):recognizeBoard(pixels,area,{gap});}
+ const sideName=t=>source===pathClashSource&&t===1?'분홍(원본 보라)':t===0?'청록':'분홍';
  function sourceErrors(){const issues=[],winner=draft?snapshotFromDraft(draft,{bottom:Number($('screen-bottom').value),turn:0}).winner:null;if($('screen-auto-side').checked&&sourceMeta?.bottom==null)issues.push('아래 출발 줄 색을 읽지 못했습니다. 전체 보드를 공유하거나 수동 보정하세요.');if($('screen-auto-turn').checked&&sourceMeta?.relative==null&&winner===null)issues.push(sourceMeta?.turnReason??'원본 차례를 읽지 못했습니다. 차례 표시까지 공유하거나 수동 보정하세요.');return issues;}
  function updateContext(){
   if(hasFrame&&rect){sourceMeta=context(frame.getContext('2d').getImageData(0,0,frame.width,frame.height),rect,gaps(),draft??undefined);lastContext=sourceMeta;if(draft)lastDraft=draft;}
@@ -53,19 +56,19 @@ export function mountScreenCapture({onApply,onDirty,getState,onSync,onWatchChang
   const bottom=Number($('screen-bottom').value);
   if(autoTurn&&sourceMeta?.relative!=null)$('screen-turn').value=String(sourceMeta.relative==='self'?bottom:1-bottom);
   $('screen-bottom').disabled=autoSide;$('screen-turn').disabled=autoTurn;
-  $('screen-side-result').textContent=autoSide?sourceMeta?.bottom!=null?`내 진영: ${sourceMeta.bottom===0?'청록':'분홍'} · 아래 시작 · 자동`:'내 진영: 판독 대기 · 아래 출발 줄을 확인하세요.':`내 진영: ${bottom===0?'청록':'분홍'} · 아래 시작 · 수동 보정`;
+  $('screen-side-result').textContent=autoSide?sourceMeta?.bottom!=null?`내 진영: ${sideName(sourceMeta.bottom)} · 아래 시작 · 자동`:'내 진영: 판독 대기 · 아래 출발 줄을 확인하세요.':`내 진영: ${bottom===0?'청록':'분홍'} · 아래 시작 · 수동 보정`;
   $('screen-turn-result').textContent=autoTurn?sourceMeta?.turnReason??'차례 표시 판독 대기':`현재: ${Number($('screen-turn').value)===bottom?'내':'상대'} 차례 · 수동 보정`;
   if(draft&&sourceErrors().length)recordDiagnostic(`초기 진영·차례 판독 보류 · ${sourceErrors().join(' ')}`);
  }
  function clearFrames(){observedFrames.length=0;frameKey=null;frameCount=0;}
  function recordDiagnostic(reason){const before=getState?.(),entry={time:new Date().toISOString(),reason,context:lastContext,grid:calibration?{rect:calibration.rect,gap:calibration.gap}:null,lastGood:before??null,observed:lastDraft?{p:lastDraft.p,walls:lastDraft.walls,rawWallCount:lastDraft.rawWallCount,wallIssues:lastDraft.wallIssues,ownerCounts:[0,1].map(t=>lastDraft.walls.filter(w=>w.owner===t).length)}:null};if(diagnostics.at(-1)?.reason===reason&&JSON.stringify(diagnostics.at(-1)?.observed)===JSON.stringify(entry.observed))return;diagnostics.push(entry);if(diagnostics.length>40)diagnostics.shift();}
- function observedSnapshot(d,bottom,turn){lastDraft=d;if(d.wallIssues?.length)throw Error(`벽 후보 충돌 · ${d.wallIssues.join(' ')}`);const s=snapshotFromDraft(d,{bottom,turn});const counts=[0,1].map(t=>d.walls.filter(w=>w.owner===t).length);if(counts.some(n=>n>10))throw Error(`벽 과다 검출 · 청록 ${counts[0]}개 / 분홍 ${counts[1]}개 (각 최대 10개)`);return checkedSnapshot(s);}
- function recognizeLive(pixels){const before=getState?.(),bottom=calibration.bottom,knownWalls=(before?.walls??[]).map(w=>({...w,x:bottom===1?7-w.x:w.x,y:bottom===1?7-w.y:w.y}));return recognizeBoard(pixels,calibration.rect,{gap:calibration.gap,knownWalls});}
+ function observedSnapshot(d,bottom,turn){lastDraft=d;if(d.source===pathClashSource&&d.notes.length)throw Error(d.notes.join(' '));if(d.wallIssues?.length)throw Error(`벽 후보 충돌 · ${d.wallIssues.join(' ')}`);const s=snapshotFromDraft(d,{bottom,turn});const counts=[0,1].map(t=>d.walls.filter(w=>w.owner===t).length);if(counts.some(n=>n>10))throw Error(`벽 과다 검출 · 청록 ${counts[0]}개 / 분홍 ${counts[1]}개 (각 최대 10개)`);return checkedSnapshot(s);}
+ function recognizeLive(pixels){const before=getState?.(),bottom=calibration.bottom,knownWalls=(before?.walls??[]).map(w=>({...w,x:bottom===1?7-w.x:w.x,y:bottom===1?7-w.y:w.y}));return calibration.source===pathClashSource?recognizePathClash(pixels,calibration.rect,{gap:calibration.gap,knownWalls,turn:before?.turn??null}):recognizeBoard(pixels,calibration.rect,{gap:calibration.gap,knownWalls});}
  const gaps=()=>({x:Number($('screen-gap').value)/100,y:Number($('screen-gap-y').value)/100});
- function boardCandidates(pixels){return detectBoards(pixels);}
+ function boardCandidates(pixels){const found=detectPathClash(pixels);return found.length?found:detectBoards(pixels);}
  function selectBoard(candidate,pixels){
-  dirty();rect={...candidate.rect};automaticGrid=true;$('screen-gap').value=(candidate.gap.x*100).toFixed(2);$('screen-gap-y').value=(candidate.gap.y*100).toFixed(2);
-  draft=recognizeBoard(pixels,rect,{gap:gaps()});manualStock=[false,false];edited=false;updateContext();stock();review();redraw();controls();$('screen-grid-status').textContent=`격자 자동 정렬 완료 · ${candidate.cells}/81칸 확인`;
+  dirty();rect={...candidate.rect};source=candidate.source??null;automaticGrid=true;$('screen-gap').value=(candidate.gap.x*100).toFixed(2);$('screen-gap-y').value=(candidate.gap.y*100).toFixed(2);
+  draft=recognizeArea(pixels,rect,gaps());manualStock=[false,false];edited=false;updateContext();stock();review();redraw();controls();$('screen-grid-status').textContent=`격자 자동 정렬 완료 · ${candidate.cells}/81칸 확인`;
   message(draft.notes.length?`격자를 찾았습니다. ${draft.notes.join(' ')} 말·벽·진영·차례를 확인하고 보정하세요.`:'보드와 가로·세로 간격을 자동으로 찾았습니다. 말·벽·진영·차례를 확인하고 적용하세요.',draft.notes.length>0);
  }
  function findBoard(){
@@ -81,17 +84,40 @@ export function mountScreenCapture({onApply,onDirty,getState,onSync,onWatchChang
  function invalidate(){calibration=null;if(timer)pause('영역·배치를 변경했습니다. 검토 후 다시 적용하세요.');}
  function reject(text){stable.reset();frameCount=0;recordDiagnostic(text);autoStatus(`갱신 보류 · ${text}`);if(!uncertain){uncertain=true;onUncertain?.();}}
  function refreshGrid(pixels,w,h){
-  lastGridCheck=Date.now();const found=trackedBoard(boardCandidates(pixels),calibration,w,h);
+  lastGridCheck=Date.now();const found=trackedBoard(boardCandidates(pixels).filter(c=>(c.source??null)===calibration.source),calibration,w,h);
   if(!found){if(retainedGridMatches(pixels,calibration)){recordDiagnostic('전체 재탐지 실패 · 확인된 기존 격자를 모서리 색상 증거로 유지');return false;}throw Error('격자 추적 실패 · 전체 9×9 칸과 선택 대상을 확인하세요.');}
   const moved=Math.abs(found.rect.x-calibration.rect.x)>2||Math.abs(found.rect.y-calibration.rect.y)>2||Math.abs(found.rect.width-calibration.rect.width)>2||Math.abs(found.rect.height-calibration.rect.height)>2||w!==calibration.width||h!==calibration.height;
   if(moved){stable.reset();clearFrames();if(!uncertain){uncertain=true;onUncertain?.();}}
   calibration={...calibration,rect:found.rect,gap:found.gap,width:w,height:h,fingerprint:gridFingerprint(pixels,found)};return moved;
  }
+ // PathClash undo/new game: a complete reading that no move sequence explains
+ // and that stays identical for two seconds becomes the new baseline.
+ function rebaseWhenSteady(before,target,turn){
+  if(calibration.source!==pathClashSource||!calibration.autoTurn||turn===undefined){mismatch=null;return false;}
+  let connected=turn===before.turn&&boardKey(before)===boardKey(target);
+  if(!connected)try{connected=reconcileScreenFrame(before,target,observedFrames.map(f=>f.board),{sourceTurn:turn}).ready;}catch{}
+  if(connected){mismatch=null;return false;}
+  const key=`${boardKey(target)}:${turn}`;
+  if(mismatch?.key!==key){mismatch={key,since:Date.now()};return false;}
+  if(Date.now()-mismatch.since<2000)return false;
+  mismatch=null;return quietResync();
+ }
+ function quietResync(){
+  const previous=calibration;
+  // Keep the owners already tracked for walls that are still on the board.
+  rebaseWalls=lastContext?.bottom===previous.bottom?(lastDraft?.walls??[]):[];
+  try{freeze();applyDraft(true);autoStatus('새 대국·되돌리기 감지 · 현재 화면으로 자동 재동기화');return true;}
+  catch(error){calibration=previous;recordDiagnostic(`자동 재동기화 보류 · ${error.message}`);if(!timer)start();return true;}
+  finally{rebaseWalls=[];}
+ }
  async function tick(){
   if(busy)return;const mine=generation;busy=true;
   if(!timer||!stream||!calibration||disposed){busy=false;return;}
   try{
-   if(video.readyState<2||video.paused||video.currentTime===lastVideoTime){if(Date.now()-lastFrameAt>3000)reject('새 영상 프레임을 받지 못했습니다. 공유 상태를 확인하세요.');return;}
+   // PathClash without a clock is a still page, so capture may stop sending
+   // frames. Re-read the current one while the shared track is alive.
+   const still=calibration.source===pathClashSource&&video.readyState>=2&&!video.paused&&!stream.getVideoTracks()[0]?.muted&&Date.now()-lastFrameAt>=(uncertain||mismatch?120:1000);
+   if(!still&&(video.readyState<2||video.paused||video.currentTime===lastVideoTime)){if(Date.now()-lastFrameAt>3000)reject('새 영상 프레임을 받지 못했습니다. 공유 상태를 확인하세요.');return;}
    lastVideoTime=video.currentTime;lastFrameAt=Date.now();
    const scale=Math.min(1,2048/Math.max(video.videoWidth,video.videoHeight)),w=Math.round(video.videoWidth*scale),h=Math.round(video.videoHeight*scale);
    if(!calibration.auto&&(w!==calibration.width||h!==calibration.height)){invalidate();autoStatus('공유 화면 크기가 바뀌었습니다. 프레임을 고정하고 영역을 다시 지정하세요.');onUncertain?.();return;}
@@ -104,12 +130,17 @@ export function mountScreenCapture({onApply,onDirty,getState,onSync,onWatchChang
    const target=observedSnapshot(detected,calibration.bottom,before.turn);let sourceTurn;
    if(calibration.autoSide||calibration.autoTurn){
     lastContext=result.context;
-    if(calibration.autoSide&&lastContext.bottom!==calibration.bottom)throw Error('내 진영 판독 불일치 · 출발 줄 색 변경 또는 가림을 확인하고 현재 화면 재동기화를 이용하세요.');
+    if(calibration.autoSide&&lastContext.bottom!==calibration.bottom){
+     if(calibration.source===pathClashSource&&lastContext.bottom!==null){const key=`side:${lastContext.bottom}:${boardKey(target)}`;if(mismatch?.key!==key)mismatch={key,since:Date.now()};else if(Date.now()-mismatch.since>=2000){mismatch=null;quietResync();return;}}
+     throw Error('내 진영 판독 불일치 · 출발 줄 색 변경 또는 가림을 확인하고 현재 화면 재동기화를 이용하세요.');}
     if(calibration.autoTurn&&lastContext.relative!==null)sourceTurn=lastContext.relative==='self'?calibration.bottom:1-calibration.bottom;
    }
+   // A pawn being dragged sits on a legal tile but has no turn ring yet.
+   if(calibration.source===pathClashSource&&calibration.autoTurn&&sourceTurn===undefined&&target.winner===null)throw Error('차례 고리를 확인하는 중입니다. 말 이동이 끝나면 반영합니다.');
    const key=boardKey(target);
    if(frameKey===key)frameCount++;else{frameKey=key;frameCount=1;}
    if(frameCount===2){observedFrames.push({time:Date.now(),board:target});while(observedFrames.length>24||observedFrames[0]?.time<Date.now()-6000)observedFrames.shift();}
+   if(rebaseWhenSteady(before,target,sourceTurn))return;
    const transition=reconcileScreenFrame(before,target,observedFrames.map(f=>f.board),{
     sourceTurn,sourceCount:calibration.autoTurn?lastContext?.moveCount:null,
     logicalCount:calibration.sourcePly,confirmedCount:calibration.confirmedSourcePly,
@@ -117,7 +148,7 @@ export function mountScreenCapture({onApply,onDirty,getState,onSync,onWatchChang
    });
    const {actions,ready,immediate}=transition;
    target.turn=transition.next.turn;
-   $('screen-source-state').textContent=`내 진영: ${calibration.bottom===0?'청록':'분홍'} · 아래 시작 · 현재: ${target.turn===calibration.bottom?'내 차례':'상대 차례'}${ready?'':' · 차례 표시 확인 중'}${lastContext?.moveCount==null?'':` · 원본 ${lastContext.moveCount}수`}`;
+   $('screen-source-state').textContent=`내 진영: ${sideName(calibration.bottom)} · 아래 시작 · 현재: ${target.turn===calibration.bottom?'내 차례':'상대 차례'}${ready?'':' · 차례 표시 확인 중'}${lastContext?.moveCount==null?'':` · 원본 ${lastContext.moveCount}수`}`;
    if(!immediate&&!stable.observe(target,target.turn)){if((boardKey(before)!==boardKey(target)||!ready)&&!uncertain){uncertain=true;onUncertain?.();}autoStatus('배치 변화 확인 중 · 동일한 보드 2회 대기');return;}
    // A whole-board translation by one cell can look like two legal pawn moves.
    // Confirm geometry on this very frame before committing any changed board.
@@ -156,12 +187,12 @@ export function mountScreenCapture({onApply,onDirty,getState,onSync,onWatchChang
   const mine=++token;let next=null;dirty();message('공유할 게임 탭 또는 창을 선택하세요.');
   try{
    if(!navigator.mediaDevices?.getDisplayMedia)throw Error('화면 공유를 사용할 수 없습니다. 이미지 가져오기를 이용하세요.');
-   next=await navigator.mediaDevices.getDisplayMedia(automatic?{video:{displaySurface:'browser'},audio:false,selfBrowserSurface:'exclude',surfaceSwitching:'include'}:{video:true,audio:false});
+   next=await navigator.mediaDevices.getDisplayMedia(automatic?{video:{displaySurface:'browser',width:{ideal:2560},height:{ideal:1600}},audio:false,selfBrowserSurface:'exclude',surfaceSwitching:'include'}:{video:true,audio:false});
    if(disposed||mine!==token){next.getTracks().forEach(t=>t.stop());return;}
    const old=stream;stream=next;old?.getTracks().forEach(t=>t.stop());video.srcObject=next;video.hidden=false;controls();
    next.getVideoTracks()[0].addEventListener('ended',()=>{if(stream===next){disconnect();message('화면 공유가 종료됐습니다. 마지막 프레임은 다시 검토할 수 있습니다.');}});
    await video.play();if(disposed||mine!==token||stream!==next)return;rect=null;freeze();
-   if(automatic){applyDraft(true);autoStatus('Wallz 연결 완료 · 자동 감시 시작');}
+   if(automatic){applyDraft(true);autoStatus(`${source===pathClashSource?'PathClash':'Wallz'} 연결 완료 · 자동 감시 시작${draft?.ownersEstimated?' · 기존 벽은 주인별 개수만 일치':''}`);}
   }catch(error){
    if(next&&stream!==next)next.getTracks().forEach(t=>t.stop());
    if(mine===token){const text=error.name==='NotAllowedError'?'화면 공유가 취소됐거나 허용되지 않았습니다. 다시 연결하거나 이미지를 가져오세요.':error.message;message(text,true);
@@ -198,7 +229,7 @@ export function mountScreenCapture({onApply,onDirty,getState,onSync,onWatchChang
   }else{const w={type:'wall',o:brush[0],owner:Number(brush[1]),x:Math.max(0,Math.min(7,Math.round((x-48)/42))),y:Math.max(0,Math.min(7,Math.round((y-48)/42)))},old=draft.walls.findIndex(a=>a.x===w.x&&a.y===w.y&&a.o===w.o);if(old>=0)draft.walls[old]=w;else draft.walls.push(w);}
   edited=true;stock();onDirty();review();
  };
- $('screen-recognize').onclick=()=>{try{if(!rect||rect.width<180||rect.height<180)throw Error('보드 영역을 180×180 픽셀 이상으로 선택하세요.');draft=recognizeBoard(frame.getContext('2d').getImageData(0,0,frame.width,frame.height),rect,{gap:gaps()});manualStock=[false,false];edited=false;updateContext();stock();review();onDirty();message('자동 판독을 마쳤습니다. 말·벽·출발 방향·차례·잔여 벽을 검토하고 적용하세요.');}catch(error){dirty();message(error.message,true);}};
+ $('screen-recognize').onclick=()=>{try{if(!rect||rect.width<180||rect.height<180)throw Error('보드 영역을 180×180 픽셀 이상으로 선택하세요.');draft=recognizeArea(frame.getContext('2d').getImageData(0,0,frame.width,frame.height),rect,gaps());manualStock=[false,false];edited=false;updateContext();stock();review();onDirty();message('자동 판독을 마쳤습니다. 말·벽·출발 방향·차례·잔여 벽을 검토하고 적용하세요.');}catch(error){dirty();message(error.message,true);}};
  $('screen-find-board').onclick=findBoard;
  for(const id of ['screen-gap','screen-gap-y'])$(id).oninput=()=>{automaticGrid=false;dirty();redraw();controls();};
  for(const id of ['screen-bottom','screen-turn'])$(id).onchange=()=>{$(id==='screen-bottom'?'screen-auto-side':'screen-auto-turn').checked=false;updateContext();onDirty();review();};
@@ -209,9 +240,9 @@ export function mountScreenCapture({onApply,onDirty,getState,onSync,onWatchChang
  function applyDraft(automatic=false){
   if(sourceErrors().length)throw Error(sourceErrors().join(' '));if(!edited&&draft?.wallIssues?.length)throw Error(draft.wallIssues.join(' '));
   const snapshot=automatic?automaticResyncSnapshot({draft,source:sourceMeta,automaticGrid,autoSide:$('screen-auto-side').checked,autoTurn:$('screen-auto-turn').checked}):checkedSnapshot(readSnapshot());
-  const next={rect:{...rect},gap:gaps(),auto:automaticGrid,autoSide:$('screen-auto-side').checked,autoTurn:$('screen-auto-turn').checked,sourcePly:$('screen-auto-turn').checked?sourceMeta?.moveCount??null:null,bottom:Number($('screen-bottom').value),width:frame.width,height:frame.height,fingerprint:gridFingerprint(frame.getContext('2d').getImageData(0,0,frame.width,frame.height),{rect,gap:gaps()})};
+  const next={rect:{...rect},source,gap:gaps(),auto:automaticGrid,autoSide:$('screen-auto-side').checked,autoTurn:$('screen-auto-turn').checked,sourcePly:$('screen-auto-turn').checked?sourceMeta?.moveCount??null:null,bottom:Number($('screen-bottom').value),width:frame.width,height:frame.height,fingerprint:gridFingerprint(frame.getContext('2d').getImageData(0,0,frame.width,frame.height),{rect,gap:gaps()})};
   next.confirmedSourcePly=next.sourcePly;pause();onApply(snapshot,next.bottom);calibration=next;lastContext=sourceMeta;
-  $('screen-source-state').textContent=`내 진영: ${calibration.bottom===0?'청록':'분홍'} · 아래 시작 · ${snapshot.turn===calibration.bottom?'내':'상대'} 차례${calibration.autoTurn?' · 자동':' · 수동 보정'}`;
+  $('screen-source-state').textContent=`내 진영: ${sideName(calibration.bottom)} · 아래 시작 · ${snapshot.turn===calibration.bottom?'내':'상대'} 차례${calibration.autoTurn?' · 자동':' · 수동 보정'}`;
   recordDiagnostic(automatic?'재동기화 자동 판독 성공 · 현재 배치·차례 자동 적용':'사용자가 현재 배치·차례를 확인해 기준 상태 적용');controls();if(dialog.open)dialog.close();if(stream)start();
   message(automatic?'현재 화면을 자동 적용하고 감시를 재개했습니다.':'확인한 배치를 적용했습니다. 화면 공유 중이면 자동 감시가 시작됩니다.');
  }
@@ -233,7 +264,7 @@ export function mountScreenCapture({onApply,onDirty,getState,onSync,onWatchChang
  wallzButton.onclick=async()=>{
   if(wallzButton.disabled)return;wallzButton.disabled=true;
   $('screen-auto-side').checked=true;$('screen-auto-turn').checked=true;
-  try{if(stream)resync();else{autoStatus('Wallz 탭을 선택해 주세요. 선택 후 자동으로 판독합니다.');await connect({automatic:true});}}
+  try{if(stream)resync();else{autoStatus('게임 탭을 선택해 주세요. 선택 후 자동으로 판독합니다.');await connect({automatic:true});}}
   finally{wallzButton.disabled=false;}
  };
  $('screen-disconnect').onclick=()=>disconnect();$('screen-image').onclick=()=>$('screen-image-file').click();$('screen-image-file').onchange=e=>{imageFile(e.target.files[0]);e.target.value='';};updateContext();controls();
